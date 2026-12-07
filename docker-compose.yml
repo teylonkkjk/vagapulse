@@ -1,0 +1,99 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: vagapulse-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-vagapulse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vagapulse}
+      POSTGRES_DB: ${POSTGRES_DB:-vagapulse}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vagapulse} -d ${POSTGRES_DB:-vagapulse}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: vagapulse-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: vagapulse-api
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-vagapulse}:${POSTGRES_PASSWORD:-vagapulse}@postgres:5432/${POSTGRES_DB:-vagapulse}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_ALWAYS_EAGER: "false"
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production-super-secret-key-2026}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001}
+      SEED_DEMO: "true"
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: >
+      sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: vagapulse-worker
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-vagapulse}:${POSTGRES_PASSWORD:-vagapulse}@postgres:5432/${POSTGRES_DB:-vagapulse}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_ALWAYS_EAGER: "false"
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production-super-secret-key-2026}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: celery -A app.celery_app worker --loglevel=info
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.celery_app inspect ping -d celery@$$HOSTNAME || exit 1"]
+      interval: 20s
+      timeout: 10s
+      start_period: 10s
+      retries: 3
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    container_name: vagapulse-web
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:
